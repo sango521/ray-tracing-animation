@@ -5,14 +5,17 @@
 #include <cmath>
 
 const float PI = 3.14159265f;
+const float length = 1000.f; // offset rays length
+const float angleOffset = 0.001f; // radians
 
-struct Intersect
+// HELPER STRUCTS & FUNCTIONS
+struct IntersectPoint
 {
-	bool result;
-	sf::Vector2f pos;
+	std::optional<sf::Vector2f> pos;
+	std::optional<sf::Angle> angle;
 };
 
-Intersect lineIntersect(
+IntersectPoint lineIntersect(
 		sf::Vector2f &A,
 		sf::Vector2f &B,
 		sf::Vector2f &C,
@@ -25,7 +28,7 @@ Intersect lineIntersect(
 
 	if (crossRS == 0.f)
 	{
-		return {false, sf::Vector2f{0.f, 0.f}};
+		return {std::nullopt, std::nullopt};
 	}
 
 	const float t = (cMinusA.x * s.y - cMinusA.y * s.x) / crossRS;
@@ -33,11 +36,19 @@ Intersect lineIntersect(
 
 	if (t >= 0.f && t <= 1.f && u >= 0.f && u <= 1.f)
 	{
-		return {true, A + r * t};
+		return {A + r * t, sf::radians(atan2f(r.y, r.x))};
 	}
 
-	return {false, sf::Vector2f{0.f, 0.f}};
+	return {std::nullopt, std::nullopt};
 };
+
+float getAngle(const sf::Vector2f &cursorPoint, const sf::Vector2f &vertexPoint){
+	sf::Vector2f dir = vertexPoint - cursorPoint;
+
+	return atan2f(dir.y, dir.x);
+}
+
+
 
 int main()
 {
@@ -133,72 +144,106 @@ int main()
 		// RAY GENERATION
 		std::vector<sf::VertexArray> rays;
 
-		const float length = 1000.f;
-
-		for (int angle = 0; angle < 360; angle += 40)
+		for (auto &polygon : polygons)
 		{
-			sf::VertexArray ray(sf::PrimitiveType::Lines);
+			for (auto &vertex : polygon) 
+			{
+				sf::VertexArray ray(sf::PrimitiveType::Lines);
+				sf::VertexArray rayPrev(sf::PrimitiveType::Lines);
+				sf::VertexArray rayNext(sf::PrimitiveType::Lines);
 
-			ray.append(sf::Vertex{cursor.getPosition(), sf::Color::Black});
-			ray.append(sf::Vertex{
-					{cursor.getPosition().x + length * std::cos(angle * PI / 180.f),
-					 cursor.getPosition().y + length * std::sin(angle * PI / 180.f)},
-					sf::Color::Black});
+				// cursor point
+				ray.append(sf::Vertex{cursor.getPosition(), sf::Color::Black});
+				rayPrev.append(sf::Vertex{cursor.getPosition(), sf::Color::Black});
+				rayNext.append(sf::Vertex{cursor.getPosition(), sf::Color::Black});
 
-			rays.push_back(ray);
+				// polygon vertex
+				ray.append(sf::Vertex{vertex.position, sf::Color::Black});
+
+				float baseAngle = getAngle(cursor.getPosition(), vertex.position);
+
+				rayPrev.append(sf::Vertex{{
+					cursor.getPosition().x + length*cosf(baseAngle - angleOffset),
+					cursor.getPosition().y + length*sinf(baseAngle - angleOffset)
+				}, sf::Color::Black});
+
+				rayNext.append(sf::Vertex{{
+					cursor.getPosition().x + length*cosf(baseAngle + angleOffset),
+					cursor.getPosition().y + length*sinf(baseAngle + angleOffset)
+				}, sf::Color::Black});
+
+				// create a new ray
+				rays.push_back(ray);
+				rays.push_back(rayPrev);
+				rays.push_back(rayNext);
+			}
+			
 		}
 
 		// COLLISIONS
+		std::vector<IntersectPoint> visibilityPoints;
+
 		for (auto &ray : rays)
 		{
-			std::vector<Intersect> collisions;
+			std::vector<IntersectPoint> rayCollisions;
 
 			sf::Vector2f &rayStart = ray[0].position;
 			sf::Vector2f &rayEnd = ray[1].position;
 
 			for (auto &polygon : polygons)
 			{
-				// The polygon has a repeated closing vertex, so stop before that one
+				// the polygon has a repeated closing vertex, so stop before that one
 				for (std::size_t i = 0; i + 1 < polygon.getVertexCount(); ++i)
 				{
 					sf::Vector2f edgeStart = polygon[i].position;
 					sf::Vector2f edgeEnd = polygon[i + 1].position;
 
-					Intersect intersection =
+					IntersectPoint intersection =
 							lineIntersect(rayStart, rayEnd, edgeStart, edgeEnd);
 
-					if (intersection.result)
+					if (intersection.pos.has_value())
 					{
-						collisions.push_back(intersection);
+						rayCollisions.push_back(intersection);
 					}
 				}
 			}
 
 			// take the shortest
 			const auto closest = std::min_element(
-					collisions.begin(),
-					collisions.end(),
-					[rayStart](const Intersect &a, const Intersect &b)
+					rayCollisions.begin(),
+					rayCollisions.end(),
+					[rayStart](const IntersectPoint &a, const IntersectPoint &b)
 					{
 						const float distanceA =
-								std::pow(a.pos.x - rayStart.x, 2) +
-								std::pow(a.pos.y - rayStart.y, 2);
+								std::pow(a.pos.value().x - rayStart.x, 2) +
+								std::pow(a.pos.value().y - rayStart.y, 2);
 
 						const float distanceB =
-								std::pow(b.pos.x - rayStart.x, 2) +
-								std::pow(b.pos.y - rayStart.y, 2);
+								std::pow(b.pos.value().x - rayStart.x, 2) +
+								std::pow(b.pos.value().y - rayStart.y, 2);
 
 						return distanceA < distanceB;
 					});
 
-			if (closest != collisions.end())
+			if (closest != rayCollisions.end())
 			{
-				sf::Vector2f closestPoint = closest->pos;
-
 				// update ray visibility
-				rayEnd = closestPoint;
+				rayEnd = closest->pos.value();
+
+				// add the point to the visible ones
+				visibilityPoints.push_back(*closest);
+
 			}
 		}
+
+		std::sort(
+			visibilityPoints.begin(), 
+			visibilityPoints.end(),
+			[](const IntersectPoint &a, const IntersectPoint &b)
+			{
+				return a.angle.value() < b.angle.value(); 
+			} 
+		);
 
 		// RENDERING
 		window.clear(sf::Color::White);
@@ -208,9 +253,23 @@ int main()
 			window.draw(polygons[i]);
 		}
 
+		// build the triangle fan from the central point
+		sf::VertexArray visibilityRegion(sf::PrimitiveType::TriangleFan);
+		visibilityRegion.append(sf::Vertex{cursor.getPosition(), sf::Color::Black});
+
+		for(auto &point: visibilityPoints)
+		{
+			visibilityRegion.append(sf::Vertex{point.pos.value(), sf::Color::Black});
+		}
+		visibilityRegion.append(sf::Vertex{visibilityPoints[0].pos.value(), sf::Color::Black});
+
+		window.draw(visibilityRegion);
+
+
+		// draw the rays
 		for (size_t i = 0; i < rays.size(); ++i)
 		{
-			window.draw(rays[i]);
+			//window.draw(rays[i]);
 			
 			// fill visibility polygons (triangles)
 			sf::ConvexShape rayTriangle;
@@ -228,8 +287,11 @@ int main()
 
 			rayTriangle.setFillColor(sf::Color::Red);
 
-			window.draw(rayTriangle);
+			//window.draw(rayTriangle);
+			window.draw(rays[i]);
 		}
+
+
 
 		window.draw(cursor);
 
